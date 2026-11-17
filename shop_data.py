@@ -320,19 +320,35 @@ def get_user_role_subscriptions(user_id):
 # =========================================================================
 
 def list_purchases(user_id):
-    """Fetch order history for Discord user."""
+    """Fetch order history & active license keys for Discord user."""
     try:
         uid = str(int(user_id))
         r = requests.get(
             f"{API_BASE_URL}/api/v1/shop",
             params={"action": "orders", "discord_id": uid, "key": API_SYNC_KEY},
             headers=_api_headers(),
-            timeout=5
+            timeout=6
         )
         if r.status_code == 200:
             data = r.json()
             if data.get("success"):
-                return data.get("orders", [])
+                orders = data.get("orders") or []
+                if orders:
+                    return orders
+                # Fallback to keys if orders table is empty
+                keys = data.get("keys") or []
+                if keys:
+                    items = []
+                    for k in keys:
+                        items.append({
+                            "product": k.get("role") or "License Key",
+                            "name": f"{k.get('role', 'KEY')}",
+                            "price": 0,
+                            "key_delivered": k.get("key_string"),
+                            "status": k.get("status") or "ready",
+                            "created_at": k.get("created_at")
+                        })
+                    return items
     except Exception as e:
         print(f"[list_purchases Error] {e}")
     return []

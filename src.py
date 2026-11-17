@@ -3713,10 +3713,17 @@ async def on_interaction(interaction: discord.Interaction):
             await interaction.response.defer(ephemeral=True)
         bal = await asyncio.to_thread(get_balance, interaction.user.id)
         purchases = await asyncio.to_thread(store.list_purchases, interaction.user.id)
-        hist = "\n".join(
-            f"• `{p.get('product') or 'KEY'}` — {float(p.get('price') or 0):,.2f}฿"
-            for p in purchases[:8]
-        ) or "ยังไม่มีประวัติการสั่งซื้อ"
+        hist_lines = []
+        for p in purchases[:8]:
+            p_name = p.get('product') or p.get('name') or 'License Key'
+            p_price = float(p.get('price') or 0)
+            if p_price > 0:
+                hist_lines.append(f"• `{p_name}` — {p_price:,.2f} ฿")
+            else:
+                k_str = p.get('key_delivered') or p.get('key_string') or ''
+                k_disp = f" (`{k_str[:12]}...`)" if k_str else ""
+                hist_lines.append(f"• `{p_name}`{k_disp}")
+        hist = "\n".join(hist_lines) or "ยังไม่มีประวัติการสั่งซื้อ"
         embed = discord.Embed(
             title="📜 กระเป๋าเครดิต & ประวัติคำสั่งซื้อ",
             description=f"👤 <@{interaction.user.id}>\n💰 **เครดิตคงเหลือ:** `{bal:,.2f} ฿`\n\n**รายการล่าสุด:**\n{hist}",
