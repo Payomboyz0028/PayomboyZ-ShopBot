@@ -203,11 +203,28 @@ def verify_easyslip(image_bytes, filename, content_type, user_id):
         data = result.get("data", {})
         if data.get("isDuplicate"):
             return None, "สลิปนี้ถูกใช้งานแล้วครับ"
-        if not data.get("matchedAccount"):
-            return None, "EasySlip จับคู่ผู้รับในสลิปกับบัญชีร้านไม่ได้ครับ"
-        # EasySlip's matchAccount validates the registered recipient. The QR is
-        # PromptPay, so its slip may identify a PromptPay alias or another bank
-        # instead of the shop's underlying SCB account number.
+        raw_slip = data.get("rawSlip", {}) or {}
+        matched_account = bool(data.get("matchedAccount", False))
+        if not matched_account:
+            receiver = raw_slip.get("receiver", {}) or {}
+            rec_acc = receiver.get("account", {}) or {}
+            rec_name_th = str(rec_acc.get("name", {}).get("th") or receiver.get("name") or "")
+            rec_name_en = str(rec_acc.get("name", {}).get("en") or "").upper()
+            rec_num = re.sub(r"\D", "", str(rec_acc.get("bank", {}).get("account") or rec_acc.get("proxy", {}).get("account") or ""))
+
+            clean_bank_acc = re.sub(r"\D", "", BANK_ACCOUNT_NUMBER or "")
+            clean_promptpay = re.sub(r"\D", "", PROMPTPAY_NATID or "")
+
+            is_valid_rec = (
+                "ธนากร" in rec_name_th or
+                "THANAKORN" in rec_name_en or
+                "5544" in rec_num or
+                "4327" in rec_num or
+                (clean_bank_acc and clean_bank_acc in rec_num) or
+                (clean_promptpay and clean_promptpay in rec_num)
+            )
+            if not is_valid_rec:
+                return None, "EasySlip จับคู่ผู้รับในสลิปกับบัญชีร้านไม่ได้ครับ (ต้องโอนเข้าบัญชีคุณธนากรเท่านั้น)"
 
         raw_slip = data.get("rawSlip", {})
         payment_ref = raw_slip.get("transRef")
