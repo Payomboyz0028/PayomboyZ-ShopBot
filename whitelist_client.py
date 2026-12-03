@@ -8,7 +8,10 @@ import requests
 import json
 from datetime import datetime, timedelta, timezone
 
-WHITELIST_API_URL = os.getenv("WHITELIST_API_URL", "https://payomboyzcreative.online/api/v1").rstrip("/")
+_raw_wl_url = os.getenv("WHITELIST_API_URL", "https://payomboyzcreative.online/api/v1").strip().rstrip("/")
+if not _raw_wl_url or any(dead in _raw_wl_url.lower() for dead in ("payomboyz.shop", "vercel.app")):
+    _raw_wl_url = "https://payomboyzcreative.online/api/v1"
+WHITELIST_API_URL = _raw_wl_url
 WHITELIST_API_KEY = os.getenv("WHITELIST_API_KEY", "")
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
@@ -145,7 +148,7 @@ def get_project_details(project_id: str):
             "auth_mode": "KEYED",
             "payload_source": "DATABASE",
             "description": "สคริปต์รวมฟังก์ชันยอดฮิตทุกเกม อัปเดตรวดเร็ว ระบบความปลอดภัยสูง",
-            "loader_url": "https://payomboyz-flowauth.vercel.app/v1/loaders/universal.lua"
+            "loader_url": "https://payomboyzcreative.online/loader/universal"
         },
         "bloxfruits_gh": {
             "id": "bloxfruits_gh",
@@ -155,7 +158,7 @@ def get_project_details(project_id: str):
             "auth_mode": "KEYED",
             "payload_source": "GITHUB",
             "description": "ออโต้ฟาร์ม เลเวลตัน ฟาร์มผลปีศาจ ดันเจี้ยน ดึงสคริปต์สดจาก GitHub",
-            "loader_url": "https://payomboyz-flowauth.vercel.app/v1/loaders/bloxfruits_gh.lua"
+            "loader_url": "https://payomboyzcreative.online/loader/bloxfruits_gh"
         },
         "community_free": {
             "id": "community_free",
@@ -165,7 +168,7 @@ def get_project_details(project_id: str):
             "auth_mode": "KEYLESS",
             "payload_source": "DATABASE",
             "description": "สคริปต์เปิดให้ใช้งานฟรีสำหรับทุกคน ไม่จำเป็นต้องใช้คีย์ (Keyless)",
-            "loader_url": "https://payomboyz-flowauth.vercel.app/v1/loaders/community_free.lua"
+            "loader_url": "https://payomboyzcreative.online/loader/community_free"
         },
         "external_auth_api": {
             "id": "external_auth_api",
@@ -175,7 +178,7 @@ def get_project_details(project_id: str):
             "auth_mode": "KEYED",
             "payload_source": "AUTH_ONLY",
             "description": "ระบบตรวจสอบคีย์เดี่ยว สำหรับเชื่อมต่อบอทภายนอกหรือสคริปต์ค่ายอื่น",
-            "loader_url": "https://payomboyz-flowauth.vercel.app/v1/loaders/external_auth_api.lua"
+            "loader_url": "https://payomboyzcreative.online/loader/external_auth_api"
         }
     }
 

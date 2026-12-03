@@ -64,11 +64,12 @@ try:
 except ValueError:
     DISCORD_GUILD_ID = 0
 EASYSLIP_API_KEY = os.getenv("EASYSLIP_API_KEY", "")
-TRUEMONEY_PHONE = re.sub(r"\D", "", os.getenv("TRUEMONEY_PHONE", "062-362-4327"))
-BANK_NAME = os.getenv("BANK_NAME", "ไทยพาณิชย์ (SCB)")
-BANK_CODE = os.getenv("BANK_CODE", "014")
-BANK_ACCOUNT_NUMBER = os.getenv("BANK_ACCOUNT_NUMBER", "422-145-5448")
-BANK_ACCOUNT_NAME = os.getenv("BANK_ACCOUNT_NAME", "ธนากร เธียรจินดากุล")
+TRUEMONEY_PHONE = re.sub(r"\D", "", os.getenv("TRUEMONEY_PHONE", "065-374-3627"))
+BANK_NAME = os.getenv("BANK_NAME", "กสิกรไทย (KBANK)")
+BANK_CODE = os.getenv("BANK_CODE", "004")
+BANK_ACCOUNT_NUMBER = os.getenv("BANK_ACCOUNT_NUMBER", "216-1-64277-3")
+BANK_ACCOUNT_NAME = os.getenv("BANK_ACCOUNT_NAME", "ด.ช. วิษณุ ยอดวิโรจน์")
+PROMPTPAY_EWALLET = re.sub(r"\D", "", os.getenv("PROMPTPAY_EWALLET", "004999221885055"))
 PROMPTPAY_NATID = re.sub(r"\D", "", os.getenv("PROMPTPAY_NATID", ""))
 PROMPTPAY_PHONE = re.sub(r"\D", "", os.getenv("PROMPTPAY_PHONE", os.getenv("PROMPTPAY_MSISDN", "")))
 EASYSLIP_QR_TYPE = os.getenv("EASYSLIP_QR_TYPE", "PROMPTPAY").upper().strip()
@@ -107,7 +108,10 @@ def get_product_prices():
     return {product["product_id"]: product["price"] for product in store.list_products(active_only=True)}
 
 
-CLOUD_WEB_URL = os.getenv("CLOUD_WEB_URL", "https://payomboyz.shop").rstrip("/")
+_raw_cloud_url = os.getenv("CLOUD_WEB_URL", "https://payomboyzcreative.online").strip().rstrip("/")
+if not _raw_cloud_url or any(dead in _raw_cloud_url.lower() for dead in ("payomboyz.shop", "vercel.app")):
+    _raw_cloud_url = "https://payomboyzcreative.online"
+CLOUD_WEB_URL = _raw_cloud_url
 CLOUD_SYNC_KEY = os.getenv("CLOUD_SYNC_KEY", "")
 
 
@@ -118,7 +122,7 @@ def get_cloud_sync_headers():
         "x-sync-key": CLOUD_SYNC_KEY,
         "x-admin-pin": CLOUD_SYNC_KEY,
         "x-shop-secret": CLOUD_SYNC_KEY,
-        "Origin": "https://payomboyz.shop",
+        "Origin": "https://payomboyzcreative.online",
         "User-Agent": "PayomboyZ-Shop-Bot/2.0",
     }
 
@@ -175,70 +179,9 @@ def key_stock():
     return store.key_counts()
 
 
-def verify_easyslip(image_bytes, filename, content_type, user_id):
-    if not EASYSLIP_API_KEY:
-        return None, "แอดมินยังไม่ได้ตั้งค่า EasySlip API Key ครับ"
-    if len(image_bytes) > 4 * 1024 * 1024:
-        return None, "ไฟล์สลิปต้องมีขนาดไม่เกิน 4 MB ครับ"
-    if content_type not in {"image/jpeg", "image/png", "image/gif", "image/webp"}:
-        return None, "รองรับไฟล์ JPG, PNG, GIF หรือ WEBP เท่านั้นครับ"
-
-    try:
-        response = requests.post(
-            EASYSLIP_VERIFY_URL,
-            headers={"Authorization": f"Bearer {EASYSLIP_API_KEY}"},
-            files={"image": (filename, image_bytes, content_type)},
-            data={
-                "checkDuplicate": "true",
-                "matchAccount": "true",
-                "remark": f"Discord user {user_id}",
-            },
-            timeout=30,
-        )
-        result = response.json()
-        if response.status_code != 200 or not result.get("success"):
-            error = result.get("error", {})
-            return None, error.get("message", "EasySlip ตรวจสลิปไม่สำเร็จครับ")
-
-        data = result.get("data", {})
-        if data.get("isDuplicate"):
-            return None, "สลิปนี้ถูกใช้งานแล้วครับ"
-        raw_slip = data.get("rawSlip", {}) or {}
-        matched_account = bool(data.get("matchedAccount", False))
-        if not matched_account:
-            receiver = raw_slip.get("receiver", {}) or {}
-            rec_acc = receiver.get("account", {}) or {}
-            rec_name_th = str(rec_acc.get("name", {}).get("th") or receiver.get("name") or "")
-            rec_name_en = str(rec_acc.get("name", {}).get("en") or "").upper()
-            rec_num = re.sub(r"\D", "", str(rec_acc.get("bank", {}).get("account") or rec_acc.get("proxy", {}).get("account") or ""))
-
-            clean_bank_acc = re.sub(r"\D", "", BANK_ACCOUNT_NUMBER or "")
-            clean_promptpay = re.sub(r"\D", "", PROMPTPAY_NATID or "")
-
-            is_valid_rec = (
-                "ธนากร" in rec_name_th or
-                "THANAKORN" in rec_name_en or
-                "5544" in rec_num or
-                "4327" in rec_num or
-                (clean_bank_acc and clean_bank_acc in rec_num) or
-                (clean_promptpay and clean_promptpay in rec_num)
-            )
-            if not is_valid_rec:
-                return None, "EasySlip จับคู่ผู้รับในสลิปกับบัญชีร้านไม่ได้ครับ (ต้องโอนเข้าบัญชีคุณธนากรเท่านั้น)"
-
-        raw_slip = data.get("rawSlip", {})
-        payment_ref = raw_slip.get("transRef")
-        amount = data.get("amountInSlip")
-        if amount is None:
-            amount = raw_slip.get("amount", {}).get("amount")
-        amount = float(amount or 0)
-        if not payment_ref or amount <= 0:
-            return None, "ข้อมูลสลิปไม่ครบหรือยอดไม่ถูกต้องครับ"
-        return {"amount": amount, "payment_ref": payment_ref}, "ok"
-    except requests.RequestException:
-        return None, "เชื่อมต่อ EasySlip ไม่สำเร็จ ลองใหม่หรือติดต่อแอดมินครับ"
-    except (ValueError, KeyError, TypeError):
-        return None, "อ่านผลตรวจสลิปจาก EasySlip ไม่สำเร็จครับ"
+def verify_easyslip(image_bytes, filename, content_type, user_id, expected_amount=None):
+    from checkslip_engine import verify_checkslip_or_smart_qr
+    return verify_checkslip_or_smart_qr(image_bytes, filename, content_type, user_id, expected_amount=expected_amount)
 
 
 def generate_easyslip_qr(
@@ -248,100 +191,56 @@ def generate_easyslip_qr(
     ref1=None,
     merchant_name=None,
 ):
-    if not EASYSLIP_API_KEY:
-        return None, "แอดมินยังไม่ได้ตั้งค่า EasySlip API Key ครับ"
+    """Offline EMVCo Locked-Amount PromptPay Thai QR Payment Card generator (Zero EasySlip dependency)."""
+    from promptpay_engine import generate_promptpay_card_image
 
-    chosen_type = (qr_type or EASYSLIP_QR_TYPE or "PROMPTPAY").upper().strip()
-    payload = {"type": chosen_type}
-
-    if chosen_type == "PROMPTPAY":
-        raw_id = identifier or PROMPTPAY_NATID or PROMPTPAY_PHONE
-        clean_id = re.sub(r"\D", "", str(raw_id or ""))
-        if len(clean_id) == 13:
-            payload["natId"] = clean_id
-        elif len(clean_id) == 10 and clean_id.startswith("0"):
-            payload["msisdn"] = clean_id
-        elif len(clean_id) == 15:
-            payload["eWalletId"] = clean_id
-        else:
-            return None, "ตั้งค่า PromptPay ID ไม่ถูกต้อง (ต้องเป็นเบอร์มือถือ 10 หลัก, บัตร ปชช. 13 หลัก หรือ E-wallet 15 หลัก)"
-    elif chosen_type == "KSHOP":
-        ref = (ref1 or KSHOP_REF1).strip()
-        if not ref:
-            return None, "ยังไม่ได้ตั้งค่า Reference 1 สำหรับ K-Shop ครับ"
-        payload["ref1"] = ref.upper()[:20]
-    elif chosen_type == "MAE_MANEE":
-        ref = (ref1 or MAE_MANEE_REF1).strip()
-        if not ref:
-            return None, "ยังไม่ได้ตั้งค่า Reference 1 สำหรับ แม่มณี ครับ"
-        payload["ref1"] = ref.upper()[:20]
-    elif chosen_type == "TUNGNGERN":
-        ref = (ref1 or TUNGNGERN_REF1).strip()
-        if not ref:
-            return None, "ยังไม่ได้ตั้งค่า Reference 1 สำหรับ ถุงเงิน ครับ"
-        payload["ref1"] = ref.upper()[:20]
-        mname = (merchant_name or TUNGNGERN_MERCHANT_NAME).strip()
-        if mname:
-            payload["merchantName"] = mname[:25]
-    else:
-        return None, f"ไม่รองรับประเภท QR: {chosen_type} (รองรับ PROMPTPAY, KSHOP, MAE_MANEE, TUNGNGERN)"
-
+    val = None
     if amount is not None:
         try:
             val = round(float(amount), 2)
             if val <= 0:
                 return None, "จำนวนเงินต้องมากกว่า 0 บาทครับ"
-            payload["amount"] = val
         except (ValueError, TypeError):
             return None, "รูปแบบจำนวนเงินไม่ถูกต้องครับ"
 
+    raw_id = identifier or PROMPTPAY_EWALLET or PROMPTPAY_NATID or PROMPTPAY_PHONE or "004999221885055"
+    clean_id = re.sub(r"\D", "", str(raw_id or ""))
+    if len(clean_id) not in (10, 13, 15):
+        return None, "ตั้งค่า PromptPay ID ไม่ถูกต้อง (ต้องเป็นเบอร์มือถือ 10 หลัก, บัตร ปชช. 13 หลัก หรือ E-wallet/K+ 15 หลัก)"
+
     try:
-        response = requests.post(
-            EASYSLIP_QR_GENERATE_URL,
-            headers={
-                "Authorization": f"Bearer {EASYSLIP_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            timeout=20,
+        image_bytes, payload_str = generate_promptpay_card_image(
+            identifier=clean_id,
+            amount=val,
+            account_name=BANK_ACCOUNT_NAME or "ด.ช. วิษณุ ยอดวิโรจน์",
+            bank_account=f"{BANK_ACCOUNT_NUMBER} ({BANK_NAME})",
+            ref_no=PROMPTPAY_EWALLET or "004999221885055"
         )
-        try:
-            result = response.json()
-        except ValueError:
-            return None, f"EasySlip ส่งข้อมูลตอบกลับไม่ถูกต้อง (HTTP {response.status_code})"
-
-        if response.status_code != 200 or result.get("status") != 200:
-            msg = result.get("message", "EasySlip สร้าง QR ไม่สำเร็จครับ")
-            errors = result.get("data", {}).get("errors")
-            if isinstance(errors, list) and errors:
-                err_str = ", ".join(f"{e.get('field')}: {e.get('message')}" for e in errors)
-                msg = f"{msg} ({err_str})"
-            return None, msg
-
-        data = result.get("data", {})
-        image_b64 = data.get("image")
-        if not image_b64:
-            return None, "EasySlip ไม่ได้ส่งภาพ QR กลับมาครับ"
-
-        image_bytes = base64.b64decode(image_b64, validate=True)
         return {
             "image_bytes": image_bytes,
-            "payload": data.get("payload", ""),
-            "mime": data.get("mime", "image/png"),
-            "amount": payload.get("amount"),
-            "type": chosen_type,
+            "payload": payload_str,
+            "mime": "image/png",
+            "amount": val,
+            "type": "PROMPTPAY",
         }, "ok"
-    except requests.RequestException:
-        return None, "เชื่อมต่อ EasySlip เพื่อสร้าง QR ไม่สำเร็จครับ"
-    except (ValueError, TypeError, KeyError, binascii.Error):
-        return None, "อ่านภาพ QR จาก EasySlip ไม่สำเร็จครับ"
+    except Exception as exc:
+        return None, f"สร้าง QR พร้อมเพย์ล็อคยอดไม่สำเร็จ: {exc}"
 
 
 def generate_promptpay_qr(amount=None):
-    res, status = generate_easyslip_qr(amount=amount)
-    if status != "ok" or not res:
-        return None, status
-    return res["image_bytes"], "ok"
+    from promptpay_engine import generate_promptpay_card_image
+    try:
+        target_id = PROMPTPAY_EWALLET or PROMPTPAY_NATID or PROMPTPAY_PHONE or "004999221885055"
+        png_bytes, payload = generate_promptpay_card_image(
+            identifier=target_id,
+            amount=amount,
+            account_name=BANK_ACCOUNT_NAME or "ด.ช. วิษณุ ยอดวิโรจน์",
+            bank_account=f"{BANK_ACCOUNT_NUMBER} ({BANK_NAME})",
+            ref_no=PROMPTPAY_EWALLET or "004999221885055"
+        )
+        return png_bytes, "ok"
+    except Exception as exc:
+        return None, f"สร้าง QR พร้อมเพย์ไม่สำเร็จ: {exc}"
 
 
 def extract_truemoney_code(link):
@@ -669,6 +568,7 @@ async def process_slip_topup(interaction, slip, expected_amount=None):
             getattr(slip, "filename", "slip.jpg"),
             ct or "image/jpeg",
             interaction.user.id,
+            expected_amount,
         )
     except Exception as e:
         print(f"[EasySlip Verification Exception] {e}")
@@ -788,7 +688,7 @@ class LockedQRView(discord.ui.View):
         await interaction.response.send_modal(PromptPayAmountModal(default_amount=self.amount))
 
     @discord.ui.button(
-        label="ดูเลขบัญชี SCB โอนตรง",
+        label="ดูเลขบัญชี KBANK โอนตรง",
         emoji="🏦",
         style=discord.ButtonStyle.secondary,
         row=0,
@@ -841,15 +741,15 @@ async def send_locked_qr_message(interaction: discord.Interaction, amount: float
             f"1. บันทึกรูปภาพ หรือเปิดแอพธนาคารสแกน QR Code ด้านล่าง\n"
             f"2. ตรวจสอบชื่อบัญชีผู้รับ **{BANK_ACCOUNT_NAME}** และกดยืนยันการโอน\n"
             f"3. เมื่อโอนสำเร็จ กดปุ่ม **'แนบสลิปเพื่อตรวจสอบ'** ด้านล่างได้ทันที\n"
-            f"*(ระบบตรวจสลิปอัตโนมัติผ่าน EasySlip และเพิ่มเครดิตให้ทันทีครับ)*"
+            f"*(ระบบตรวจสลิปอัตโนมัติผ่าน Smart Vision Engine และเพิ่มเครดิตให้ทันทีครับ)*"
         ),
         color=0x00A86B,
     )
     embed.add_field(name="💰 ยอดชำระที่ต้องโอน", value=f"```fix\n{amount:,.2f} บาท\n```", inline=False)
     embed.add_field(name="👤 ชื่อบัญชีผู้รับ", value=f"**{BANK_ACCOUNT_NAME}**", inline=True)
-    embed.add_field(name="🏦 ธนาคาร / ช่องทาง", value=BANK_NAME, inline=True)
+    embed.add_field(name="🏦 ธนาคาร / ช่องทาง", value=f"{BANK_NAME} (`{BANK_ACCOUNT_NUMBER}`)", inline=True)
     embed.set_image(url=f"attachment://{filename}")
-    embed.set_footer(text="EasySlip Auto-Verification · ไม่เสียค่าธรรมเนียม · ใช้งานได้ตลอด 24 ชม.")
+    embed.set_footer(text="PAYOMBØYZ PromptPay Locked-QR Engine · ไม่เสียค่าธรรมเนียม · ใช้งานได้ตลอด 24 ชม.")
 
     await interaction.followup.send(
         embed=embed,
@@ -911,6 +811,7 @@ class TrueMoneyTopupModal(discord.ui.Modal, title="เติมเครดิ�
 EMOJI_SNOWFLAKE_MAP = {
     "emoji_16": 1564046478949879988,
     "scb": 1564046023469563944,
+    "ww": 1563742554703401084,
     "truemoney": 1564046207536463922,
     "halal_coin_bsc_usdt": 1564038716962504905,
     "halal_coin_tron_usdt": 1564038731235860571,
@@ -925,11 +826,13 @@ def resolve_button_emoji(target_name: str, fallback_unicode: str):
     try:
         clean_target = target_name.strip(':').split('~')[0].lower().replace('-', '_')
         for em in bot.emojis:
-            em_name_clean = em.name.lower().replace('-', '_')
-            if em_name_clean == clean_target or clean_target in em_name_clean:
+            if em.name.lower().replace('-', '_') == clean_target:
+                return em
+        for em in bot.emojis:
+            if clean_target in em.name.lower().replace('-', '_'):
                 return em
         if clean_target in EMOJI_SNOWFLAKE_MAP:
-            is_anim = clean_target == "time"
+            is_anim = clean_target in ("time", "ww")
             return discord.PartialEmoji(name=target_name.strip(':').split('~')[0], id=EMOJI_SNOWFLAKE_MAP[clean_target], animated=is_anim)
     except Exception:
         pass
@@ -1028,7 +931,7 @@ class TopupMethodView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
         self.promptpay_locked.emoji = resolve_button_emoji("emoji_16", "📱")
-        self.bank_transfer.emoji = resolve_button_emoji("SCB", "🏦")
+        self.bank_transfer.emoji = resolve_button_emoji("ww~1", "🏦")
         self.truemoney.emoji = resolve_button_emoji("Truemoney", "💚")
         self.crypto_deposit.emoji = resolve_button_emoji("halal_coin_bsc_usdt", "🪙")
 
@@ -1042,7 +945,7 @@ class TopupMethodView(discord.ui.View):
         await interaction.response.send_modal(PromptPayAmountModal())
 
     @discord.ui.button(
-        label="โอนผ่านบัญชี SCB / QR ปกติ",
+        label="โอนผ่านบัญชีกสิกร (KBANK) / QR ปกติ",
         emoji="🏦",
         style=discord.ButtonStyle.secondary,
         row=0,
@@ -1052,12 +955,12 @@ class TopupMethodView(discord.ui.View):
         settings = await asyncio.to_thread(get_shop_settings)
         instructions = current_topup_instructions(settings.get("panel_description", ""))
         if not instructions:
-            instructions = "สแกน QR PromptPay แล้วใส่ยอดที่ต้องการ หรือโอนเข้าบัญชี SCB ด้านล่างก็ได้ครับ"
+            instructions = "สแกน QR PromptPay แล้วใส่ยอดที่ต้องการ หรือโอนเข้าบัญชีกสิกรไทย (KBANK) ด้านล่างก็ได้ครับ"
         qr_image, qr_status = await asyncio.to_thread(generate_promptpay_qr)
         if qr_status != "ok":
-            instructions += "\n\nตอนนี้สร้าง QR ไม่ได้ ใช้โอนเข้าบัญชี SCB ด้านล่างแทนได้ครับ"
+            instructions += "\n\nตอนนี้สร้าง QR ไม่ได้ ใช้โอนเข้าบัญชีกสิกรไทย (KBANK) ด้านล่างแทนได้ครับ"
         embed = discord.Embed(
-            title="เติมเครดิตผ่าน PromptPay QR / โอนเข้าบัญชี SCB",
+            title="เติมเครดิตผ่าน PromptPay QR / โอนเข้าบัญชีกสิกรไทย (KBANK)",
             description=(
                 f"{instructions}\n\nแนบสลิปฉบับจริงหลังโอน "
                 "ระบบจะตรวจผู้รับ ยอดเงิน และรายการซ้ำก่อนเพิ่มเครดิตครับ"
@@ -1843,7 +1746,7 @@ class InsufficientCreditView(discord.ui.View):
             title="เลือกช่องทางเติมเครดิต",
             description=(
                 "**📱 PromptPay QR (ล็อคยอด)** — ระบุยอดเงินเพื่อสร้าง QR Code ล็อคยอด\n"
-                "**🏦 โอนเข้าบัญชี SCB** — โอนเข้าเลขบัญชีธนาคารของร้านโดยตรง\n"
+                "**🏦 โอนเข้าบัญชีกสิกรไทย (KBANK)** — โอนเข้าเลขบัญชีธนาคารของร้านโดยตรง\n"
                 "**💚 ซอง TrueMoney** — เติมด้วยลิงก์ซองของขวัญ TrueMoney\n"
                 "**🪙 เติมเงินผ่าน Crypto (USDT / LTC)** — ฝากเหรียญเข้า Signing Vault ตรวจบล็อก On-Chain แปลงเป็นบาท Real-time"
             ),
@@ -1984,7 +1887,7 @@ class InsufficientCreditConfirmView(discord.ui.View):
             title="💳 เลือกช่องทางเติมเครดิต",
             description=(
                 "**📱 PromptPay QR (ล็อคยอด)** — ระบุยอดเงินเพื่อสร้าง QR Code ล็อคยอด\n"
-                "**🏦 โอนเข้าบัญชี SCB** — โอนเข้าเลขบัญชีธนาคารของร้านโดยตรง\n"
+                "**🏦 โอนเข้าบัญชีกสิกรไทย (KBANK)** — โอนเข้าเลขบัญชีธนาคารของร้านโดยตรง\n"
                 "**💚 ซอง TrueMoney** — เติมด้วยลิงก์ซองของขวัญ TrueMoney\n"
                 "**🪙 เติมเงินผ่าน Crypto (USDT / LTC)** — ฝากเหรียญเข้า Signing Vault ตรวจบล็อก On-Chain แปลงเป็นบาท Real-time"
             ),
@@ -2225,7 +2128,10 @@ async def _handle_shop_product_choice(interaction: discord.Interaction, raw_pid:
 
             if product["delivery_type"] in ("key", "src_download", "src_download_mentor"):
                 counts = await asyncio.to_thread(key_stock)
-                sku_stock = int(counts.get(product["product_id"], 0))
+                if not counts:
+                    await interaction.followup.send("⚠️ ไม่สามารถเชื่อมต่อคลังสต็อกหลังบ้านได้ชั่วคราว กรุณาลองใหม่อีกครั้งครับ", ephemeral=True)
+                    return
+                sku_stock = int(counts.get(product["product_id"], counts.get(str(product["product_id"]).upper(), 0)))
                 if sku_stock <= 0:
                     await interaction.followup.send(f"⚠️ สินค้า **{product['name']}** หมดสต็อกชั่วคราว (0 คีย์)", ephemeral=True)
                     return
@@ -2665,7 +2571,7 @@ class ShopView(discord.ui.View):
 
                 "**📱 PromptPay QR (ล็อคยอดเงิน)** — ระบุจำนวนเงินที่ต้องการ ระบบจะสร้าง QR Code พร้อมล็อคยอดให้อัตโนมัติ สแกนจ่ายง่ายไม่ต้องพิมพ์ยอด\n"
 
-                "**🏦 โอนเข้าบัญชี SCB / QR ปกติ** — โอนเข้าเลขบัญชีร้านโดยตรง หรือสแกน QR โอนตามสะดวก\n"
+                "**🏦 โอนเข้าบัญชีกสิกรไทย (KBANK) / QR ปกติ** — โอนเข้าเลขบัญชีร้านโดยตรง หรือสแกน QR โอนตามสะดวก\n"
 
                 "**💚 ซอง TrueMoney** — วางลิงก์ซองของขวัญ TrueMoney เพื่อเติมเครดิตอัตโนมัติ\n"
 
@@ -2866,8 +2772,8 @@ class KeyAdminView(discord.ui.View):
         counts = await asyncio.to_thread(key_stock)
         products = await asyncio.to_thread(store.list_products)
         stock_lines = [
-            f"{p['emoji']} {p['name']}: {counts.get(p['product_id'], 0)} คีย์"
-            for p in products if p["delivery_type"] == "key"
+            f"{p['emoji']} {p['name']}: {counts.get(p['product_id'], counts.get(str(p['product_id']).upper(), 0))} คีย์"
+            for p in products if p["delivery_type"] in ("key", "src_download", "src_download_mentor")
         ]
         msg = "คลังคีย์คงเหลือ\n" + ("\n".join(stock_lines) if stock_lines else "ไม่มีสินค้าแบบคีย์")
         if interaction.response.is_done():
@@ -3299,10 +3205,15 @@ async def adjust_customer_credit(interaction: discord.Interaction, target: str, 
     updated = await asyncio.to_thread(
         store.adjust_balance, user_id, interaction.user.id, delta * amount, reason
     )
-    if not updated and delta < 0:
-        await interaction.followup.send(
-            "❌ ยอดเครดิตปัจจุบันของลูกค้าไม่พอสำหรับการหักเครดิตครับ", ephemeral=True
-        )
+    if not updated:
+        if delta < 0:
+            await interaction.followup.send(
+                "❌ หักเครดิตไม่สำเร็จ (ยอดเครดิตปัจจุบันอาจไม่พอ หรือเชื่อมต่อระบบหลังบ้านไม่ได้)", ephemeral=True
+            )
+        else:
+            await interaction.followup.send(
+                "❌ เติมเครดิตไม่สำเร็จ: ไม่สามารถบันทึกยอดเข้าสู่ระบบหลังบ้านได้ กรุณาลองใหม่หรือตรวจสถานะเซิร์ฟเวอร์ครับ", ephemeral=True
+            )
         return
     balance = await asyncio.to_thread(get_balance, user_id)
     action = "เติม" if delta > 0 else "หัก"
@@ -3445,7 +3356,7 @@ async def topup_command(interaction: discord.Interaction, amount: float | None =
             title="💳 เลือกช่องทางเติมเครดิต",
             description=(
                 "**📱 PromptPay QR (ล็อคยอดเงิน)** — ระบุจำนวนเงินเพื่อสร้าง QR Code ล็อคยอด สแกนจ่ายได้ทันทีไม่ต้องพิมพ์ยอด\n"
-                "**🏦 โอนเข้าบัญชี SCB / QR ปกติ** — โอนเข้าเลขบัญชีร้านโดยตรง หรือสแกน QR โอนตามสะดวก\n"
+                "**🏦 โอนเข้าบัญชีกสิกรไทย (KBANK) / QR ปกติ** — โอนเข้าเลขบัญชีร้านโดยตรง หรือสแกน QR โอนตามสะดวก\n"
                 "**💚 ซอง TrueMoney** — วางลิงก์ซองของขวัญ TrueMoney เพื่อเติมเครดิตอัตโนมัติ\n"
                 "**🪙 เติมเงินผ่าน Crypto (USDT / LTC)** — ฝากเหรียญเข้า Signing Vault ตรวจบล็อก On-Chain แปลงเป็นเงินบาทเรทสด Real-time ทันที"
             ),
@@ -3803,60 +3714,109 @@ async def on_message(message: discord.Message):
             await message.channel.send(embed=embed, view=view)
             return
 
-    # Check if message is in shop channel and has attachments
-    if SHOP_CHANNEL and message.channel.id == SHOP_CHANNEL and message.attachments:
-        slip = message.attachments[0]
-        ct = (getattr(slip, "content_type", "") or "").lower()
-        fn = (getattr(slip, "filename", "") or "").lower()
-        is_img = any(ct.startswith(x) for x in ["image/", "application/octet-stream"]) or any(fn.endswith(x) for x in [".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic"])
-        
-        if is_img:
-            status_msg = await message.reply("⏳ กำลังตรวจสอบสลิปโอนเงินอัตโนมัติ กรุณารอสักครู่...", mention_author=True)
-            try:
-                image_bytes = await slip.read()
-                result, status = await asyncio.to_thread(
-                    verify_easyslip,
-                    image_bytes,
-                    slip.filename,
-                    ct or "image/jpeg",
-                    message.author.id,
-                )
-                if status != "ok":
-                    await status_msg.edit(content=f"❌ ตรวจสลิปไม่ผ่าน: {status}")
-                    return
+    # Check if message is in shop channel
+    if SHOP_CHANNEL and message.channel.id == SHOP_CHANNEL:
+        # A. Auto-Detect TrueMoney Voucher Links in chat
+        content_text = message.content.strip()
+        tmn_code = extract_truemoney_code(content_text)
+        if not tmn_code and "gift.truemoney.com" in content_text:
+            match = re.search(r"v=([A-Za-z0-9_-]{8,128})", content_text)
+            if match:
+                tmn_code = match.group(1)
+        if tmn_code:
+            status_msg = await message.reply("⏳ กำลังตรวจสอบและรับซองของขวัญ TrueMoney...", mention_author=True)
+            payment_ref = f"truemoney:{tmn_code}"
+            if await asyncio.to_thread(store.topup_exists, payment_ref):
+                await status_msg.edit(content="⚠️ ซองของขวัญนี้ถูกใช้งานเติมเครดิตในระบบไปแล้วครับ")
+                return
 
-                reference = str(result["payment_ref"])
-                payment_ref = f"bank:{reference}"
+            result, status = await asyncio.to_thread(
+                redeem_truemoney,
+                content_text if "http" in content_text else f"https://gift.truemoney.com/campaign/?v={tmn_code}",
+                TRUEMONEY_PHONE
+            )
+            if status != "ok":
+                await status_msg.edit(content=f"❌ รับซองไม่สำเร็จ: {status}")
+                return
 
-                # Idempotency check
-                if await asyncio.to_thread(store.topup_exists, payment_ref):
-                    await status_msg.edit(content="⚠️ สลิปนี้ถูกใช้งานเติมเครดิตในระบบไปแล้วครับ")
-                    return
+            saved = await asyncio.to_thread(credit_topup, message.author.id, result["amount"], payment_ref)
+            if not saved:
+                await status_msg.edit(content="⚠️ รายการชำระเงินนี้ถูกบันทึกไปแล้วครับ")
+                return
 
-                # Credit user
-                saved = await asyncio.to_thread(credit_topup, message.author.id, result["amount"], payment_ref)
-                if not saved:
-                    await status_msg.edit(content="⚠️ รายการชำระเงินนี้ถูกบันทึกไปแล้วครับ")
-                    return
-
-                new_bal = await asyncio.to_thread(get_balance, message.author.id)
-                desc_lines = [
-                    f"👤 ผู้ใช้: <@{message.author.id}>",
-                    f"💵 **ได้รับเครดิต:** `+{result['amount']:,.2f} บาท`",
-                    f"💰 **ยอดเครดิตคงเหลือ:** `{new_bal:,.2f} บาท`",
-                    f"🧾 เลขอ้างอิง: `{reference}`"
-                ]
-                embed = discord.Embed(
-                    title="🎉 เติมเครดิตสำเร็จ!",
-                    description=chr(10).join(desc_lines),
-                    color=0x2ECC71
-                )
-                embed.set_footer(text="PAYOMBØYZ Auto Slip Engine • 24/7 Verified")
-                await status_msg.edit(content=f"✅ <@{message.author.id}> เติมเงินสำเร็จเรียบร้อยครับ!", embed=embed)
-            except Exception as exc:
-                print(f"[Auto Slip Message Handler Error] {exc}")
-                await status_msg.edit(content=f"⚠️ เกิดข้อผิดพลาดในการตรวจสอบสลิป: {exc}")
+            new_bal = await asyncio.to_thread(get_balance, message.author.id)
+            desc_lines = [
+                f"👤 ผู้ใช้: <@{message.author.id}>",
+                f"🎁 **จาก:** `{result.get('owner', 'ผู้ส่งซอง')}`",
+                f"💵 **ได้รับเครดิต:** `+{result['amount']:,.2f} บาท`",
+                f"💰 **ยอดเครดิตคงเหลือ:** `{new_bal:,.2f} บาท`",
+                f"🧾 รหัสซอง: `{tmn_code[:12]}...`"
+            ]
+            embed = discord.Embed(
+                title="🎉 เติมเงินผ่านซอง TrueMoney สำเร็จ!",
+                description=chr(10).join(desc_lines),
+                color=0xFF6600
+            )
+            embed.set_footer(text="PAYOMBØYZ TrueMoney Engine • 24/7 Verified")
+            await status_msg.edit(content=f"✅ <@{message.author.id}> เติมเงินสำเร็จเรียบร้อยครับ!", embed=embed)
             return
+
+        # B. Auto-Detect Bank Slip Images with CheckSlip & Smart QR
+        if message.attachments:
+            slip = message.attachments[0]
+            ct = (getattr(slip, "content_type", "") or "").lower()
+            fn = (getattr(slip, "filename", "") or "").lower()
+            is_img = any(ct.startswith(x) for x in ["image/", "application/octet-stream"]) or any(fn.endswith(x) for x in [".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic"])
+            
+            if is_img:
+                status_msg = await message.reply("⏳ กำลังตรวจสอบสลิปโอนเงินอัตโนมัติ (CheckSlip Engine)...", mention_author=True)
+                try:
+                    image_bytes = await slip.read()
+                    result, status = await asyncio.to_thread(
+                        verify_easyslip,
+                        image_bytes,
+                        slip.filename,
+                        ct or "image/jpeg",
+                        message.author.id,
+                    )
+                    if status != "ok":
+                        await status_msg.edit(content=f"❌ ตรวจสลิปไม่ผ่าน: {status}")
+                        return
+
+                    reference = str(result["payment_ref"])
+                    payment_ref = f"bank:{reference}"
+
+                    # Idempotency check
+                    if await asyncio.to_thread(store.topup_exists, payment_ref):
+                        await status_msg.edit(content="⚠️ สลิปนี้ถูกใช้งานเติมเครดิตในระบบไปแล้วครับ")
+                        return
+
+                    # Credit user
+                    saved = await asyncio.to_thread(credit_topup, message.author.id, result["amount"], payment_ref)
+                    if not saved:
+                        await status_msg.edit(content="⚠️ รายการชำระเงินนี้ถูกบันทึกไปแล้วครับ")
+                        return
+
+                    new_bal = await asyncio.to_thread(get_balance, message.author.id)
+                    provider_label = result.get("provider", "CheckSlip Engine")
+                    desc_lines = [
+                        f"👤 ผู้ใช้: <@{message.author.id}>",
+                        f"💵 **ได้รับเครดิต:** `+{result['amount']:,.2f} บาท`",
+                        f"💰 **ยอดเครดิตคงเหลือ:** `{new_bal:,.2f} บาท`",
+                        f"🧾 เลขอ้างอิง: `{reference}`",
+                        f"🛡️ ระบบตรวจ: `{provider_label}`"
+                    ]
+                    embed = discord.Embed(
+                        title="🎉 เติมเครดิตสำเร็จ!",
+                        description=chr(10).join(desc_lines),
+                        color=0x2ECC71
+                    )
+                    embed.set_footer(text="PAYOMBØYZ CheckSlip Engine • 24/7 Verified")
+                    await status_msg.edit(content=f"✅ <@{message.author.id}> เติมเงินสำเร็จเรียบร้อยครับ!", embed=embed)
+                except Exception as exc:
+                    print(f"[Auto Slip Message Handler Error] {exc}")
+                    await status_msg.edit(content=f"⚠️ เกิดข้อผิดพลาดในการตรวจสอบสลิป: {exc}")
+                return
 
     await bot.process_commands(message)
 

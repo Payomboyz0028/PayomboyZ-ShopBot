@@ -14,9 +14,9 @@ from dotenv import load_dotenv
 load_dotenv()
 
 API_BASE_URL = (os.getenv("CLOUD_WEB_URL") or os.getenv("WHITELIST_API_URL") or "https://payomboyzcreative.online").strip().rstrip("/")
-if "api/v1" in API_BASE_URL:
-    API_BASE_URL = API_BASE_URL.replace("/api/v1", "").rstrip("/")
-if not API_BASE_URL or "payomboyz.shop" in API_BASE_URL:
+if "/api/v1" in API_BASE_URL:
+    API_BASE_URL = API_BASE_URL.split("/api/v1")[0].rstrip("/")
+if not API_BASE_URL or any(dead in API_BASE_URL.lower() for dead in ("payomboyz.shop", "vercel.app")):
     API_BASE_URL = "https://payomboyzcreative.online"
 
 API_SYNC_KEY = (os.getenv("CLOUD_SYNC_KEY") or os.getenv("ADMIN_SYNC_KEY") or "280342").strip()
@@ -60,7 +60,7 @@ def list_products(active_only=False):
             f"{API_BASE_URL}/api/v1/shop",
             params={"action": "products", "key": API_SYNC_KEY},
             headers=_api_headers(),
-            timeout=5
+            timeout=12
         )
         if r.status_code == 200:
             data = r.json()
@@ -74,6 +74,7 @@ def list_products(active_only=False):
                         "name": p.get("name") or p.get("product_id"),
                         "description": p.get("description") or "",
                         "price": int(p.get("price") or 0),
+                        "role": p.get("role") or "",
                         "delivery_type": p.get("delivery_type") or "key",
                         "role_id": p.get("role_id"),
                         "role_days": int(p.get("duration_days") or p.get("role_days") or 0),
@@ -105,11 +106,19 @@ def key_counts():
             f"{API_BASE_URL}/api/v1/shop",
             params={"action": "stock", "key": API_SYNC_KEY},
             headers=_api_headers(),
-            timeout=5
+            timeout=12
         )
         if r.status_code == 200:
             data = r.json()
-            return data.get("stock", {})
+            merged = {}
+            for src in (data.get("stock") or {}, data.get("stock_by_sku") or {}):
+                if isinstance(src, dict):
+                    for k, v in src.items():
+                        val = int(v or 0)
+                        merged[str(k)] = val
+                        merged[str(k).upper()] = val
+            return merged
+        print(f"[key_counts Error] HTTP {r.status_code} from {API_BASE_URL}")
     except Exception as e:
         print(f"[key_counts Error] {e}")
     return {}
@@ -152,8 +161,14 @@ def adjust_balance(user_id, admin_id, delta, reason):
             headers=_api_headers(),
             timeout=6
         )
-        data = r.json()
-        return r.status_code == 200 and data.get("success", False)
+        try:
+            data = r.json()
+        except Exception:
+            data = {}
+        ok = (r.status_code == 200 and data.get("success", False))
+        if not ok:
+            print(f"[adjust_balance Error] HTTP {r.status_code}: {data.get('error') or r.text[:200]}")
+        return ok
     except Exception as e:
         print(f"[adjust_balance Error] {e}")
         return False
@@ -180,31 +195,65 @@ def set_balance(user_id, amount):
         print(f"[set_balance Error] {e}")
         return False
 
-def credit_topup(user_id, amount, payment_ref):
-    """Atomic topup via PostgreSQL fn_credit_topup_atomic."""
-    try:
-        uid = str(int(user_id))
-        r = requests.post(
-            f"{API_BASE_URL}/api/v1/customers?action=adjust_balance",
-            json={
-                "discord_id": uid,
-                "amount": float(amount),
-                "mode": "delta",
-                "reason": f"Bot Topup ({payment_ref})",
-                "actor": f"Discord:{uid}"
-            },
-            headers=_api_headers(),
-            timeout=6
-        )
-        data = r.json()
-        return r.status_code == 200 and data.get("success", False)
-    except Exception as e:
-        print(f"[credit_topup Error] {e}")
-        return False
+_local_topup_cache = set()
 
 def topup_exists(payment_ref):
-    """Anti-replay check."""
+    """Authoritative anti-replay check against backend PostgreSQL audit_logs and local cache."""
+    clean_ref = str(payment_ref or "").strip()
+    if not clean_ref:
+        return False
+    if clean_ref in _local_topup_cache:
+        return True
+    try:
+        r = requests.get(
+            f"{API_BASE_URL}/api/v1/customers",
+            params={"action": "check_topup", "ref": clean_ref, "key": API_SYNC_KEY},
+            headers=_api_headers(),
+            timeout=5
+        )
+        if r.status_code == 200:
+            data = r.json()
+            if data.get("exists"):
+                _local_topup_cache.add(clean_ref)
+                return True
+    except Exception as e:
+        print(f"[topup_exists Error] {e}")
     return False
+
+def credit_topup(user_id, amount, payment_ref):
+    """Atomic topup via PostgreSQL adjust_balance with DB-enforced anti-replay barrier."""
+    clean_ref = str(payment_ref or "").strip()
+    if clean_ref and topup_exists(clean_ref):
+        print(f"[credit_topup] Blocked replay topup attempt: {clean_ref}")
+        return False
+    uid = str(int(user_id))
+    r = requests.post(
+        f"{API_BASE_URL}/api/v1/customers?action=adjust_balance",
+        json={
+            "discord_id": uid,
+            "amount": float(amount),
+            "mode": "delta",
+            "reason": f"Bot Topup ({clean_ref or payment_ref})",
+            "payment_ref": clean_ref,
+            "actor": f"Discord:{uid}"
+        },
+        headers=_api_headers(),
+        timeout=8
+    )
+    try:
+        data = r.json()
+    except Exception:
+        data = {}
+    if r.status_code == 409 or data.get("code") == "DUPLICATE_PAYMENT_REF":
+        if clean_ref:
+            _local_topup_cache.add(clean_ref)
+        return False
+    if r.status_code == 200 and data.get("success", False):
+        if clean_ref:
+            _local_topup_cache.add(clean_ref)
+        return True
+    err_detail = data.get("error") or r.text[:200] or f"HTTP {r.status_code}"
+    raise RuntimeError(f"Backend topup failed ({r.status_code}): {err_detail}")
 
 # =========================================================================
 # 3. Key Purchase Engine
@@ -228,6 +277,7 @@ def buy_key(user_id, product_id, price):
             "discord_id": uid,
             "product_id": canon_pid,
             "sku": canon_pid,
+            "role": (prod.get("role") or "") if prod else "",
             "duration_days": dur,
             "key": API_SYNC_KEY
         }
@@ -241,6 +291,8 @@ def buy_key(user_id, product_id, price):
             data = r.json()
         except Exception:
             data = {}
+        if r.status_code not in (200, 201):
+            print(f"[buy_key HTTP {r.status_code}] {data.get('error') or r.text[:200]}")
 
         if r.status_code in (200, 201) and data.get("success"):
             k_obj = data.get("key") or {}
